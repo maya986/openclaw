@@ -4,7 +4,11 @@ import { streamSimple } from "@mariozechner/pi-ai";
 import { createAgentSession, SessionManager, SettingsManager } from "@mariozechner/pi-coding-agent";
 import fs from "node:fs/promises";
 import os from "node:os";
-import type { EmbeddedRunAttemptParams, EmbeddedRunAttemptResult } from "./types.js";
+import type {
+  EmbeddedRunAttemptParams,
+  EmbeddedRunAttemptResult,
+  ToolExecutionSnapshot,
+} from "./types.js";
 import { resolveHeartbeatPrompt } from "../../../auto-reply/heartbeat.js";
 import { resolveChannelCapabilities } from "../../../config/channel-capabilities.js";
 import { getMachineDisplayName } from "../../../infra/machine-name.js";
@@ -588,6 +592,8 @@ export async function runEmbeddedAttempt(
 
       let aborted = Boolean(params.abortSignal?.aborted);
       let timedOut = false;
+      let timedOutDuringCompaction = false;
+      let timedOutDuringToolExecution = false;
       const getAbortReason = (signal: AbortSignal): unknown =>
         "reason" in signal ? (signal as { reason?: unknown }).reason : undefined;
       const makeTimeoutAbortReason = (): Error => {
@@ -689,6 +695,27 @@ export async function runEmbeddedAttempt(
             log.warn(
               `embedded run timeout: runId=${params.runId} sessionId=${params.sessionId} timeoutMs=${params.timeoutMs}`,
             );
+          }
+          // Classify timeout based on what was executing when it occurred.
+          // Multiple classifications can be true if, for example, tool execution completes
+          // and immediately triggers compaction, then timeout fires during compaction.
+          // Using isCompactionInFlight() instead of awaitingCompaction/isCompacting() avoids
+          // suppressing profile rotation for genuine provider timeouts during compaction retries.
+          if (subscription.isCompactionInFlight() || activeSession.isCompacting) {
+            timedOutDuringCompaction = true;
+          }
+          // Classify as tool execution timeout if a tool was actively running.
+          // Note: If tool execution completes and compaction starts before timeout,
+          // both flags may be true. Profile rotation logic should check both to avoid
+          // penalizing auth profiles for infrastructure issues (slow tools/compaction)
+          // rather than provider issues.
+          if (subscription.isToolExecutionInFlight()) {
+            timedOutDuringToolExecution = true;
+            if (!isProbeSession) {
+              log.debug(
+                `timeout during tool execution: runId=${params.runId} tool=${state.activeToolName ?? "unknown"}`,
+              );
+            }
           }
           abortRun(true);
           if (!abortWarnTimer) {
@@ -840,12 +867,27 @@ export async function runEmbeddedAttempt(
           );
         }
 
+        // Capture snapshot before compaction wait so we have complete messages if timeout occurs
+        // Check compaction state before and after to avoid race condition where compaction starts during capture
+        // Use session state (not subscription) for snapshot decisions - need instantaneous compaction status
+        const wasCompactingBefore = activeSession.isCompacting;
+        const snapshot = activeSession.messages.slice();
+        const wasCompactingAfter = activeSession.isCompacting;
+        // Only trust snapshot if compaction wasn't running before or after capture
+        const preCompactionSnapshot = wasCompactingBefore || wasCompactingAfter ? null : snapshot;
+        const preCompactionSessionId = activeSession.sessionId;
+
         try {
-          await waitForCompactionRetry();
+          await abortable(waitForCompactionRetry());
         } catch (err) {
           if (isRunnerAbortError(err)) {
             if (!promptError) {
               promptError = err;
+            }
+            if (!isProbeSession) {
+              log.debug(
+                `compaction wait aborted: runId=${params.runId} sessionId=${params.sessionId}`,
+              );
             }
           } else {
             throw err;
@@ -857,27 +899,55 @@ export async function runEmbeddedAttempt(
         // inserted between compaction and the next prompt — breaking the
         // prepareCompaction() guard that checks the last entry type, leading to
         // double-compaction. See: https://github.com/openclaw/openclaw/issues/9282
-        const shouldTrackCacheTtl =
-          params.config?.agents?.defaults?.contextPruning?.mode === "cache-ttl" &&
-          isCacheTtlEligibleProvider(params.provider, params.modelId);
-        if (shouldTrackCacheTtl) {
-          appendCacheTtlTimestamp(sessionManager, {
-            timestamp: Date.now(),
-            provider: params.provider,
-            modelId: params.modelId,
-          });
+        // Skip when timed out during compaction — session state may be inconsistent.
+        if (!timedOutDuringCompaction) {
+          const shouldTrackCacheTtl =
+            params.config?.agents?.defaults?.contextPruning?.mode === "cache-ttl" &&
+            isCacheTtlEligibleProvider(params.provider, params.modelId);
+          if (shouldTrackCacheTtl) {
+            appendCacheTtlTimestamp(sessionManager, {
+              timestamp: Date.now(),
+              provider: params.provider,
+              modelId: params.modelId,
+            });
+          }
         }
 
-        messagesSnapshot = activeSession.messages.slice();
-        sessionIdUsed = activeSession.sessionId;
+        // If timeout occurred during compaction, use pre-compaction snapshot
+        // (compaction doesn't add messages, just restructures them)
+        // Note: timedOutDuringCompaction is set in timeout handler to avoid race condition
+        if (timedOutDuringCompaction) {
+          if (!isProbeSession) {
+            log.warn(
+              `using ${preCompactionSnapshot ? "pre-compaction" : "current"} snapshot: timed out during compaction runId=${params.runId} sessionId=${params.sessionId}`,
+            );
+          }
+          // Use pre-compaction snapshot if available (captured when not compacting), otherwise current
+          // Keep sessionId consistent with whichever snapshot source is used
+          if (preCompactionSnapshot) {
+            messagesSnapshot = preCompactionSnapshot;
+            sessionIdUsed = preCompactionSessionId;
+          } else {
+            messagesSnapshot = activeSession.messages.slice();
+            sessionIdUsed = activeSession.sessionId;
+          }
+        } else {
+          messagesSnapshot = activeSession.messages.slice();
+          sessionIdUsed = activeSession.sessionId;
+        }
         cacheTrace?.recordStage("session:after", {
           messages: messagesSnapshot,
-          note: promptError ? "prompt error" : undefined,
+          note: timedOutDuringCompaction
+            ? "compaction timeout"
+            : promptError
+              ? "prompt error"
+              : undefined,
         });
         anthropicPayloadLogger?.recordUsage(messagesSnapshot, promptError);
 
         // Run agent_end hooks to allow plugins to analyze the conversation
         // This is fire-and-forget, so we don't await
+        // Run even on compaction timeout so plugins can log/cleanup
         if (hookRunner?.hasHooks("agent_end")) {
           hookRunner
             .runAgentEnd(
@@ -903,7 +973,16 @@ export async function runEmbeddedAttempt(
         if (abortWarnTimer) {
           clearTimeout(abortWarnTimer);
         }
-        unsubscribe();
+        if (!isProbeSession && (aborted || timedOut) && !timedOutDuringCompaction) {
+          log.debug(
+            `run cleanup: runId=${params.runId} sessionId=${params.sessionId} aborted=${aborted} timedOut=${timedOut}`,
+          );
+        }
+        try {
+          unsubscribe();
+        } catch (err) {
+          log.warn(`unsubscribe failed: runId=${params.runId} ${String(err)}`);
+        }
         clearActiveEmbeddedRun(params.sessionId, queueHandle);
         params.abortSignal?.removeEventListener?.("abort", onAbort);
       }
@@ -920,9 +999,37 @@ export async function runEmbeddedAttempt(
         )
         .map((entry) => ({ toolName: entry.toolName, meta: entry.meta }));
 
+      // Capture tool execution snapshot if timeout occurred during tool execution.
+      // This provides debugging context about which tool was running when timeout fired.
+      let toolExecutionSnapshot: ToolExecutionSnapshot | undefined;
+      if (
+        timedOutDuringToolExecution &&
+        state.activeToolName &&
+        state.activeToolCallId &&
+        typeof state.activeToolStartTime === "number" &&
+        state.activeToolStartTime > 0
+      ) {
+        const toolDuration = Date.now() - state.activeToolStartTime;
+        toolExecutionSnapshot = {
+          toolName: state.activeToolName,
+          toolCallId: state.activeToolCallId,
+          startTime: state.activeToolStartTime,
+        };
+        if (!isProbeSession) {
+          log.warn(
+            `timeout during tool execution: tool=${state.activeToolName} ` +
+              `callId=${state.activeToolCallId} durationMs=${toolDuration} ` +
+              `runId=${params.runId} sessionId=${params.sessionId}`,
+          );
+        }
+      }
+
       return {
         aborted,
         timedOut,
+        timedOutDuringCompaction,
+        timedOutDuringToolExecution,
+        toolExecutionSnapshot,
         promptError,
         sessionIdUsed,
         systemPromptReport,

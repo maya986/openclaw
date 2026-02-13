@@ -58,6 +58,26 @@ export async function handleToolExecutionStart(
   const toolCallId = String(evt.toolCallId);
   const args = evt.args;
 
+  // Track tool execution in-flight state and capture active tool details.
+  // Note: For concurrent tools, only the most recent tool is tracked. This is a
+  // known limitation - if multiple tools run simultaneously, the snapshot will only
+  // capture the last one that started. This is acceptable since the primary use case
+  // is debugging single long-running tools that timeout.
+  ctx.state.toolExecutionInFlight = true;
+  ctx.state.activeToolName = toolName;
+  ctx.state.activeToolCallId = toolCallId;
+  ctx.state.activeToolStartTime = Date.now();
+
+  // Early return if run was already unsubscribed (aborted).
+  // This is a race condition where the tool execution event was emitted after
+  // the run timed out and unsubscribe was called. The tool may still execute in
+  // the underlying agent library, but we skip our tracking/hooks to avoid errors
+  // from accessing cleaned-up state.
+  if (ctx.state.unsubscribed) {
+    ctx.log.debug(`tool_execution_start skipped (unsubscribed): tool=${toolName}`);
+    return;
+  }
+
   // Track start time and args for after_tool_call hook
   toolStartData.set(toolCallId, { startTime: Date.now(), args });
 
@@ -182,6 +202,28 @@ export async function handleToolExecutionEnd(
   const toolCallId = String(evt.toolCallId);
   const isError = Boolean(evt.isError);
   const result = evt.result;
+
+  // Early return if run was already unsubscribed (aborted).
+  // This is a race condition where the tool event fired after unsubscribe was called
+  // (e.g., timeout during tool execution). We still need to clear in-flight state
+  // to prevent stale data, but skip the normal cleanup logic which may access
+  // already-cleared maps or attempt to emit events to a closed subscription.
+  if (ctx.state.unsubscribed) {
+    ctx.log.debug(`tool_execution_end skipped (unsubscribed): tool=${toolName}`);
+    // Clear in-flight state even on early return to prevent stale tracking
+    ctx.state.toolExecutionInFlight = false;
+    ctx.state.activeToolName = undefined;
+    ctx.state.activeToolCallId = undefined;
+    ctx.state.activeToolStartTime = undefined;
+    return;
+  }
+
+  // Clear tool execution in-flight state now that we know we'll process normally
+  ctx.state.toolExecutionInFlight = false;
+  ctx.state.activeToolName = undefined;
+  ctx.state.activeToolCallId = undefined;
+  ctx.state.activeToolStartTime = undefined;
+
   const isToolError = isError || isToolResultError(result);
   const sanitizedResult = sanitizeToolResult(result);
   const meta = ctx.state.toolMetaById.get(toolCallId);

@@ -94,9 +94,21 @@ export type EmbeddedRunAttemptParams = {
   enforceFinalTag?: boolean;
 };
 
+export type ToolExecutionSnapshot = {
+  toolName: string;
+  toolCallId: string;
+  startTime: number;
+};
+
 export type EmbeddedRunAttemptResult = {
   aborted: boolean;
   timedOut: boolean;
+  /** True if the timeout occurred while compaction was in progress or pending. */
+  timedOutDuringCompaction: boolean;
+  /** True if the timeout occurred while tool execution was in progress. */
+  timedOutDuringToolExecution: boolean;
+  /** Snapshot of active tool when timeout occurred during tool execution. */
+  toolExecutionSnapshot?: ToolExecutionSnapshot;
   promptError: unknown;
   sessionIdUsed: string;
   systemPromptReport?: SessionSystemPromptReport;

@@ -476,7 +476,15 @@ export async function runEmbeddedPiAgent(
             enforceFinalTag: params.enforceFinalTag,
           });
 
-          const { aborted, promptError, timedOut, sessionIdUsed, lastAssistant } = attempt;
+          const {
+            aborted,
+            promptError,
+            timedOut,
+            timedOutDuringCompaction,
+            timedOutDuringToolExecution,
+            sessionIdUsed,
+            lastAssistant,
+          } = attempt;
           const lastAssistantUsage = normalizeUsage(lastAssistant?.usage as UsageLike);
           const attemptUsage = attempt.attemptUsage ?? lastAssistantUsage;
           mergeUsageIntoAccumulator(usageAccumulator, attemptUsage);
@@ -757,8 +765,15 @@ export async function runEmbeddedPiAgent(
             );
           }
 
-          // Treat timeout as potential rate limit (Antigravity hangs on rate limit)
-          const shouldRotate = (!aborted && failoverFailure) || timedOut;
+          // Treat timeout as potential rate limit (Antigravity hangs on rate limit).
+          // However, exclude post-prompt compaction timeouts and tool execution timeouts
+          // because in those cases the model succeeded - the timeout was caused by
+          // infrastructure issues (slow compaction or slow tool), not provider issues.
+          // Penalizing auth profiles for infrastructure timeouts would incorrectly rotate
+          // away from working credentials.
+          const shouldRotate =
+            (!aborted && failoverFailure) ||
+            (timedOut && !timedOutDuringCompaction && !timedOutDuringToolExecution);
 
           if (shouldRotate) {
             if (lastProfileId) {
