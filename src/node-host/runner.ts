@@ -224,6 +224,8 @@ function sanitizeEnv(
       const trimmed = value.trim();
       if (trimmed && basePath && trimmed === basePath) {
         merged[key] = trimmed;
+      } else {
+        merged[key] = basePath;
       }
       continue;
     }
