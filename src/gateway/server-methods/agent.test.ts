@@ -241,10 +241,10 @@ describe("gateway agent handler", () => {
     );
   });
 
-  it("rejects malformed session keys in agent.identity.get", () => {
+  it("rejects malformed session keys in agent.identity.get", async () => {
     const respond = vi.fn();
 
-    agentHandlers["agent.identity.get"]({
+    await agentHandlers["agent.identity.get"]({
       params: {
         sessionKey: "agent:main",
       },
