@@ -5,6 +5,7 @@ import type { ReplyDispatcher, ReplyDispatchKind } from "./reply-dispatcher.js";
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import { loadSessionStore, resolveStorePath } from "../../config/sessions.js";
 import { logVerbose } from "../../globals.js";
+import { createInternalHookEvent, triggerInternalHook } from "../../hooks/internal-hooks.js";
 import { isDiagnosticsEnabled } from "../../infra/diagnostic-events.js";
 import {
   logMessageProcessed,
@@ -444,6 +445,75 @@ export async function dispatchReplyFromConfig(params: {
     }
 
     await dispatcher.waitForIdle();
+
+    // Fire message_sent plugin hook for each reply sent.
+    if (hookRunner?.hasHooks("message_sent")) {
+      const channelId = (ctx.OriginatingChannel ?? ctx.Surface ?? ctx.Provider ?? "").toLowerCase();
+      const conversationId = ctx.OriginatingTo ?? ctx.To ?? ctx.From ?? undefined;
+      const msgCtx = {
+        channelId,
+        accountId: ctx.AccountId,
+        conversationId,
+      };
+      for (const reply of replies) {
+        const content = reply.text ?? "";
+        // Note: success reflects that the reply was dispatched (waitForIdle completed).
+        // Per-reply delivery status is not tracked at this point in the pipeline.
+        void hookRunner
+          .runMessageSent(
+            {
+              to: ctx.To ?? ctx.From ?? "",
+              content,
+              success: true,
+            },
+            msgCtx,
+          )
+          .catch((err) => {
+            logVerbose(`dispatch-from-config: message_sent hook failed: ${String(err)}`);
+          });
+      }
+    }
+
+    // Emit agent:response on internal hook bus.
+    {
+      const allReplyText = replies.map((r) => r.text ?? "").join("\n");
+      if (allReplyText.trim()) {
+        // Resolve session stats for hook consumers.
+        let sessionStats: Record<string, unknown> | undefined;
+        const sessionKey = ctx.SessionKey ?? "";
+        if (sessionKey) {
+          try {
+            const storePath = resolveStorePath();
+            const store = loadSessionStore(storePath);
+            const entry = store[sessionKey.toLowerCase()] ?? store[sessionKey];
+            if (entry) {
+              sessionStats = {
+                contextTokens: entry.contextTokens,
+                inputTokens: entry.inputTokens,
+                outputTokens: entry.outputTokens,
+                totalTokens: entry.totalTokens,
+                compactionCount: entry.compactionCount,
+                model: entry.model,
+                modelProvider: entry.modelProvider,
+              };
+            }
+          } catch {
+            // Non-critical — hooks still fire without stats.
+          }
+        }
+        void triggerInternalHook(
+          createInternalHookEvent("agent", "response", sessionKey, {
+            to: ctx.To ?? ctx.From ?? "",
+            channel: (ctx.OriginatingChannel ?? ctx.Surface ?? ctx.Provider ?? "").toLowerCase(),
+            content: allReplyText,
+            replyCount: replies.length,
+            ...(sessionStats ? { session: sessionStats } : {}),
+          }),
+        ).catch((err) => {
+          logVerbose(`dispatch-from-config: agent:response internal hook failed: ${String(err)}`);
+        });
+      }
+    }
 
     const counts = dispatcher.getQueuedCounts();
     counts.final += routedFinalCount;
