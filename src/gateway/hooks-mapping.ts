@@ -80,11 +80,6 @@ const hookPresetMappings: Record<string, HookMappingConfig[]> = {
 
 const transformCache = new Map<string, HookTransformFn>();
 
-/** Clear the transform function cache so hot-reloaded modules are picked up. */
-export function clearTransformCache(): void {
-  transformCache.clear();
-}
-
 type HookTransformResult = Partial<{
   kind: HookAction["kind"];
   text: string;
