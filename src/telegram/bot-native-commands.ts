@@ -363,7 +363,7 @@ export const registerTelegramNativeCommands = ({
       command: command.name,
       description: command.description,
     })),
-    ...pluginCommands,
+    ...(nativeEnabled ? pluginCommands : []),
     ...customCommands,
   ];
   // Telegram Bot API limits commands to 100 per scope.
@@ -401,7 +401,7 @@ export const registerTelegramNativeCommands = ({
     registerCommands();
   }
 
-  if (allCommands.length > 0) {
+  if (allCommands.length > 0 || pluginCommands.length > 0) {
     if (typeof (bot as unknown as { command?: unknown }).command !== "function") {
       logVerbose("telegram: bot.command unavailable; skipping native handlers");
     } else {
