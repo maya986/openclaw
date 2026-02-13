@@ -286,7 +286,7 @@ describe("CronService", () => {
     await store.cleanup();
   });
 
-  it("runs an isolated job and posts summary to main", async () => {
+  it("runs an isolated job without duplicate main relay (#15692)", async () => {
     const store = await makeStorePath();
     const enqueueSystemEvent = vi.fn();
     const requestHeartbeatNow = vi.fn();
@@ -321,10 +321,12 @@ describe("CronService", () => {
 
     await waitForJobs(cron, (items) => items.some((item) => item.state.lastStatus === "ok"));
     expect(runIsolatedAgentJob).toHaveBeenCalledTimes(1);
-    expect(enqueueSystemEvent).toHaveBeenCalledWith("Cron: done", {
-      agentId: undefined,
-    });
-    expect(requestHeartbeatNow).toHaveBeenCalled();
+    // enqueueSystemEvent should NOT be called here because isolated jobs with
+    // delivery.mode=announce are handled via runSubagentAnnounceFlow inside
+    // runIsolatedAgentJob. Calling it here would cause duplicate messages.
+    // See: https://github.com/openclaw/openclaw/issues/15692
+    expect(enqueueSystemEvent).not.toHaveBeenCalled();
+    expect(requestHeartbeatNow).not.toHaveBeenCalled();
     cron.stop();
     await store.cleanup();
   });
@@ -434,7 +436,7 @@ describe("CronService", () => {
     await store.cleanup();
   });
 
-  it("posts last output to main even when isolated job errors", async () => {
+  it("does not post duplicate main relay when isolated job errors (#15692)", async () => {
     const store = await makeStorePath();
     const enqueueSystemEvent = vi.fn();
     const requestHeartbeatNow = vi.fn();
@@ -469,10 +471,12 @@ describe("CronService", () => {
     await vi.runOnlyPendingTimersAsync();
     await waitForJobs(cron, (items) => items.some((item) => item.state.lastStatus === "error"));
 
-    expect(enqueueSystemEvent).toHaveBeenCalledWith("Cron (error): last output", {
-      agentId: undefined,
-    });
-    expect(requestHeartbeatNow).toHaveBeenCalled();
+    // enqueueSystemEvent should NOT be called here even on error because
+    // isolated jobs with delivery.mode=announce are handled via
+    // runSubagentAnnounceFlow inside runIsolatedAgentJob.
+    // See: https://github.com/openclaw/openclaw/issues/15692
+    expect(enqueueSystemEvent).not.toHaveBeenCalled();
+    expect(requestHeartbeatNow).not.toHaveBeenCalled();
     cron.stop();
     await store.cleanup();
   });
