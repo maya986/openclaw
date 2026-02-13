@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { resolveStateDir } from "../config/paths.js";
+import { loggingState } from "../logging/state.js";
 import { pathExists } from "../utils.js";
 import { getSubCliEntries, registerSubCliByName } from "./program/register.subclis.js";
 
@@ -236,40 +237,49 @@ export function registerCompletionCli(program: Command) {
     .option("-y, --yes", "Skip confirmation (non-interactive)", false)
     .action(async (options) => {
       const shell = options.shell ?? "zsh";
-      // Eagerly register all subcommands to build the full tree
-      const entries = getSubCliEntries();
-      for (const entry of entries) {
-        // Skip completion command itself to avoid cycle if we were to add it to the list
-        if (entry.name === "completion") {
-          continue;
+      // Force all logs to stderr so completion script goes to stdout only
+      const prevForceStderr = loggingState.forceConsoleToStderr;
+      loggingState.forceConsoleToStderr = true;
+
+      try {
+        // Eagerly register all subcommands to build the full tree
+        const entries = getSubCliEntries();
+        for (const entry of entries) {
+          // Skip completion command itself to avoid cycle if we were to add it to the list
+          if (entry.name === "completion") {
+            continue;
+          }
+          await registerSubCliByName(program, entry.name);
         }
-        await registerSubCliByName(program, entry.name);
-      }
 
-      if (options.writeState) {
-        const writeShells = options.shell ? [shell] : [...COMPLETION_SHELLS];
-        await writeCompletionCache({
-          program,
-          shells: writeShells,
-          binName: program.name(),
-        });
-      }
+        if (options.writeState) {
+          const writeShells = options.shell ? [shell] : [...COMPLETION_SHELLS];
+          await writeCompletionCache({
+            program,
+            shells: writeShells,
+            binName: program.name(),
+          });
+        }
 
-      if (options.install) {
-        const targetShell = options.shell ?? resolveShellFromEnv();
-        await installCompletion(targetShell, Boolean(options.yes), program.name());
-        return;
-      }
+        if (options.install) {
+          const targetShell = options.shell ?? resolveShellFromEnv();
+          await installCompletion(targetShell, Boolean(options.yes), program.name());
+          return;
+        }
 
-      if (options.writeState) {
-        return;
-      }
+        if (options.writeState) {
+          return;
+        }
 
-      if (!isCompletionShell(shell)) {
-        throw new Error(`Unsupported shell: ${shell}`);
+        if (!isCompletionShell(shell)) {
+          throw new Error(`Unsupported shell: ${shell}`);
+        }
+        const script = getCompletionScript(shell, program);
+        // Use process.stdout directly to bypass forceConsoleToStderr
+        process.stdout.write(script + "\n");
+      } finally {
+        loggingState.forceConsoleToStderr = prevForceStderr;
       }
-      const script = getCompletionScript(shell, program);
-      console.log(script);
     });
 }
 
