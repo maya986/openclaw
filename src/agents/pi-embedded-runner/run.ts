@@ -481,6 +481,7 @@ export async function runEmbeddedPiAgent(
             promptError,
             timedOut,
             timedOutDuringCompaction,
+            timedOutDuringToolExecution,
             sessionIdUsed,
             lastAssistant,
           } = attempt;
@@ -765,9 +766,11 @@ export async function runEmbeddedPiAgent(
           }
 
           // Treat timeout as potential rate limit (Antigravity hangs on rate limit)
-          // But exclude post-prompt compaction timeouts (model succeeded; no profile issue)
+          // But exclude post-prompt compaction timeouts and tool execution timeouts
+          // (model succeeded; no profile issue)
           const shouldRotate =
-            (!aborted && failoverFailure) || (timedOut && !timedOutDuringCompaction);
+            (!aborted && failoverFailure) ||
+            (timedOut && !timedOutDuringCompaction && !timedOutDuringToolExecution);
 
           if (shouldRotate) {
             if (lastProfileId) {

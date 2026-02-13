@@ -67,6 +67,10 @@ export function subscribeEmbeddedPiSession(params: SubscribeEmbeddedPiSessionPar
     compactionRetryReject: undefined,
     compactionRetryPromise: null,
     unsubscribed: false,
+    toolExecutionInFlight: false,
+    activeToolName: undefined,
+    activeToolCallId: undefined,
+    activeToolStartTime: undefined,
     messagingToolSentTexts: [],
     messagingToolSentTextsNormalized: [],
     messagingToolSentTargets: [],
@@ -630,6 +634,21 @@ export function subscribeEmbeddedPiSession(params: SubscribeEmbeddedPiSessionPar
       abortErr.name = "AbortError";
       reject?.(abortErr);
     }
+    // Clean up in-flight tool execution state to prevent resource leaks
+    if (state.toolExecutionInFlight) {
+      log.debug(
+        `unsubscribe: cleaning up in-flight tool execution runId=${params.runId} tool=${state.activeToolName ?? "unknown"}`,
+      );
+      state.toolExecutionInFlight = false;
+      state.activeToolName = undefined;
+      state.activeToolCallId = undefined;
+      state.activeToolStartTime = undefined;
+    }
+    // Clear pending tool tracking state to prevent memory leaks
+    state.toolMetaById.clear();
+    state.toolSummaryById.clear();
+    state.pendingMessagingTexts.clear();
+    state.pendingMessagingTargets.clear();
     // Mark as unsubscribed to prevent waitForCompactionRetry from creating new un-resolvable promises
     state.unsubscribed = true;
     // Cancel any in-flight compaction to prevent resource leaks when unsubscribing.
@@ -651,6 +670,7 @@ export function subscribeEmbeddedPiSession(params: SubscribeEmbeddedPiSessionPar
     unsubscribe,
     isCompacting: () => state.compactionInFlight || state.pendingCompactionRetry > 0,
     isCompactionInFlight: () => state.compactionInFlight,
+    isToolExecutionInFlight: () => state.toolExecutionInFlight,
     getMessagingToolSentTexts: () => messagingToolSentTexts.slice(),
     getMessagingToolSentTargets: () => messagingToolSentTargets.slice(),
     // Returns true if any messaging tool successfully sent a message.

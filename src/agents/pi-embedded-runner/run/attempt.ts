@@ -585,6 +585,7 @@ export async function runEmbeddedAttempt(
       let aborted = Boolean(params.abortSignal?.aborted);
       let timedOut = false;
       let timedOutDuringCompaction = false;
+      let timedOutDuringToolExecution = false;
       const getAbortReason = (signal: AbortSignal): unknown =>
         "reason" in signal ? (signal as { reason?: unknown }).reason : undefined;
       const makeTimeoutAbortReason = (): Error => {
@@ -692,6 +693,9 @@ export async function runEmbeddedAttempt(
           // suppressing profile rotation for genuine provider timeouts during compaction retries.
           if (subscription.isCompactionInFlight() || activeSession.isCompacting) {
             timedOutDuringCompaction = true;
+          } else if (subscription.isToolExecutionInFlight()) {
+            // Classify as tool execution timeout to avoid penalizing auth profiles for slow tools
+            timedOutDuringToolExecution = true;
           }
           abortRun(true);
           if (!abortWarnTimer) {
@@ -975,10 +979,29 @@ export async function runEmbeddedAttempt(
         )
         .map((entry) => ({ toolName: entry.toolName, meta: entry.meta }));
 
+      // Capture tool execution snapshot if timeout occurred during tool execution
+      let toolExecutionSnapshot:
+        | { toolName: string; toolCallId: string; startTime: number }
+        | undefined;
+      if (
+        timedOutDuringToolExecution &&
+        state.activeToolName &&
+        state.activeToolCallId &&
+        state.activeToolStartTime
+      ) {
+        toolExecutionSnapshot = {
+          toolName: state.activeToolName,
+          toolCallId: state.activeToolCallId,
+          startTime: state.activeToolStartTime,
+        };
+      }
+
       return {
         aborted,
         timedOut,
         timedOutDuringCompaction,
+        timedOutDuringToolExecution,
+        toolExecutionSnapshot,
         promptError,
         sessionIdUsed,
         systemPromptReport,

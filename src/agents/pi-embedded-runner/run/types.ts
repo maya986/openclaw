@@ -99,6 +99,14 @@ export type EmbeddedRunAttemptResult = {
   timedOut: boolean;
   /** True if the timeout occurred while compaction was in progress or pending. */
   timedOutDuringCompaction: boolean;
+  /** True if the timeout occurred while tool execution was in progress. */
+  timedOutDuringToolExecution: boolean;
+  /** Snapshot of active tool when timeout occurred during tool execution. */
+  toolExecutionSnapshot?: {
+    toolName: string;
+    toolCallId: string;
+    startTime: number;
+  };
   promptError: unknown;
   sessionIdUsed: string;
   systemPromptReport?: SessionSystemPromptReport;

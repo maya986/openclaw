@@ -58,6 +58,18 @@ export async function handleToolExecutionStart(
   const toolCallId = String(evt.toolCallId);
   const args = evt.args;
 
+  // Track tool execution in-flight state and capture active tool details
+  ctx.state.toolExecutionInFlight = true;
+  ctx.state.activeToolName = toolName;
+  ctx.state.activeToolCallId = toolCallId;
+  ctx.state.activeToolStartTime = Date.now();
+
+  // Early return if run was already unsubscribed (aborted)
+  if (ctx.state.unsubscribed) {
+    ctx.log.debug(`tool_execution_start skipped (unsubscribed): tool=${toolName}`);
+    return;
+  }
+
   // Track start time and args for after_tool_call hook
   toolStartData.set(toolCallId, { startTime: Date.now(), args });
 
@@ -182,6 +194,19 @@ export async function handleToolExecutionEnd(
   const toolCallId = String(evt.toolCallId);
   const isError = Boolean(evt.isError);
   const result = evt.result;
+
+  // Clear tool execution in-flight state
+  ctx.state.toolExecutionInFlight = false;
+  ctx.state.activeToolName = undefined;
+  ctx.state.activeToolCallId = undefined;
+  ctx.state.activeToolStartTime = undefined;
+
+  // Early return if run was already unsubscribed (aborted)
+  if (ctx.state.unsubscribed) {
+    ctx.log.debug(`tool_execution_end skipped (unsubscribed): tool=${toolName}`);
+    return;
+  }
+
   const isToolError = isError || isToolResultError(result);
   const sanitizedResult = sanitizeToolResult(result);
   const meta = ctx.state.toolMetaById.get(toolCallId);

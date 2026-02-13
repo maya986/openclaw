@@ -59,6 +59,11 @@ export type EmbeddedPiSubscribeState = {
   compactionRetryPromise: Promise<void> | null;
   unsubscribed: boolean;
 
+  toolExecutionInFlight: boolean;
+  activeToolName?: string;
+  activeToolCallId?: string;
+  activeToolStartTime?: number;
+
   messagingToolSentTexts: string[];
   messagingToolSentTextsNormalized: string[];
   messagingToolSentTargets: MessagingToolSend[];
