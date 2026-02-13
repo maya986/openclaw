@@ -406,6 +406,7 @@ export async function runEmbeddedPiAgent(
 
       const MAX_OVERFLOW_COMPACTION_ATTEMPTS = 3;
       let overflowCompactionAttempts = 0;
+      let overflowCompactionStarted = false;
       let toolResultTruncationAttempted = false;
       const usageAccumulator = createUsageAccumulator();
       let lastRunPromptUsage: ReturnType<typeof normalizeUsage> | undefined;
@@ -530,9 +531,12 @@ export async function runEmbeddedPiAgent(
               overflowCompactionAttempts < MAX_OVERFLOW_COMPACTION_ATTEMPTS
             ) {
               overflowCompactionAttempts++;
+              overflowCompactionStarted = true;
               log.warn(
                 `context overflow detected (attempt ${overflowCompactionAttempts}/${MAX_OVERFLOW_COMPACTION_ATTEMPTS}); attempting auto-compaction for ${provider}/${modelId}`,
               );
+              // Emit compaction start event so the channel notification fires.
+              params.onAgentEvent?.({ stream: "compaction", data: { phase: "start" } });
               const compactResult = await compactEmbeddedPiSessionDirect({
                 sessionId: params.sessionId,
                 sessionKey: params.sessionKey,
@@ -553,6 +557,11 @@ export async function runEmbeddedPiAgent(
                 bashElevated: params.bashElevated,
                 extraSystemPrompt: params.extraSystemPrompt,
                 ownerNumbers: params.ownerNumbers,
+              });
+              // Emit compaction end event to clear per-session dedupe and re-arm notifications.
+              params.onAgentEvent?.({
+                stream: "compaction",
+                data: { phase: "end", willRetry: !compactResult.compacted },
               });
               if (compactResult.compacted) {
                 autoCompactionCount += 1;
@@ -599,6 +608,14 @@ export async function runEmbeddedPiAgent(
                   `[context-overflow-recovery] Tool result truncation did not help: ${truncResult.reason ?? "unknown"}`,
                 );
               }
+            }
+            // Terminal failure — emit a final end event only if we started a compaction
+            // cycle, so the caller can clean up (re-arm dedupe, set autoCompactionCompleted).
+            if (overflowCompactionStarted) {
+              params.onAgentEvent?.({
+                stream: "compaction",
+                data: { phase: "end", willRetry: false },
+              });
             }
             const kind = isCompactionFailure ? "compaction_failure" : "context_overflow";
             return {
