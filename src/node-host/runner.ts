@@ -219,16 +219,10 @@ function sanitizeEnv(
     }
     const upper = key.toUpperCase();
     if (upper === "PATH") {
+      // Only allow the exact base PATH — reject attempts to prepend directories,
+      // which could shadow allowlisted binaries with attacker-controlled executables.
       const trimmed = value.trim();
-      if (!trimmed) {
-        continue;
-      }
-      if (!basePath || trimmed === basePath) {
-        merged[key] = trimmed;
-        continue;
-      }
-      const suffix = `${path.delimiter}${basePath}`;
-      if (trimmed.endsWith(suffix)) {
+      if (trimmed && basePath && trimmed === basePath) {
         merged[key] = trimmed;
       }
       continue;
