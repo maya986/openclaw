@@ -84,7 +84,51 @@ describe("CronService delivery plan consistency", () => {
 
     const result = await cron.run(job.id, "force");
     expect(result).toEqual({ ok: true, ran: true });
-    expect(enqueueSystemEvent).toHaveBeenCalledWith("Cron: done", { agentId: undefined });
+    // Note: enqueueSystemEvent is NOT called here because isolated jobs
+    // with delivery.requested=true are handled via runSubagentAnnounceFlow
+    // inside runIsolatedAgentJob. See issue #15692 for context.
+    expect(enqueueSystemEvent).not.toHaveBeenCalled();
+
+    cron.stop();
+    await store.cleanup();
+  });
+
+  it("does not enqueue duplicate system event for isolated jobs with announce delivery (#15692)", async () => {
+    const store = await makeStorePath();
+    const enqueueSystemEvent = vi.fn();
+    const requestHeartbeatNow = vi.fn();
+    const runIsolatedAgentJob = vi.fn(async () => ({ status: "ok", summary: "task completed" }));
+    const cron = new CronService({
+      cronEnabled: true,
+      storePath: store.storePath,
+      log: noopLogger,
+      enqueueSystemEvent,
+      requestHeartbeatNow,
+      runIsolatedAgentJob,
+    });
+    await cron.start();
+    const job = await cron.add({
+      name: "announce-job",
+      schedule: { kind: "every", everyMs: 60_000, anchorMs: Date.now() },
+      sessionTarget: "isolated",
+      wakeMode: "now",
+      payload: {
+        kind: "agentTurn",
+        message: "do something",
+      },
+      delivery: { mode: "announce", channel: "telegram", to: "123" },
+    });
+
+    const result = await cron.run(job.id, "force");
+    expect(result).toEqual({ ok: true, ran: true });
+    expect(runIsolatedAgentJob).toHaveBeenCalledTimes(1);
+    // The key assertion: enqueueSystemEvent should NOT be called because
+    // runIsolatedAgentJob already handles delivery via runSubagentAnnounceFlow.
+    // Previously this would cause duplicate messages (one from runSubagentAnnounceFlow,
+    // one from the enqueueSystemEvent call in executeJobCore).
+    expect(enqueueSystemEvent).not.toHaveBeenCalled();
+    // Similarly, requestHeartbeatNow should not be called for delivery relay
+    expect(requestHeartbeatNow).not.toHaveBeenCalled();
 
     cron.stop();
     await store.cleanup();
