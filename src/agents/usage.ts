@@ -107,6 +107,7 @@ export function derivePromptTokens(usage?: {
 export function deriveSessionTotalTokens(params: {
   usage?: {
     input?: number;
+    output?: number;
     total?: number;
     cacheRead?: number;
     cacheWrite?: number;
@@ -117,11 +118,17 @@ export function deriveSessionTotalTokens(params: {
   const promptOverride = params.promptTokens;
   const hasPromptOverride =
     typeof promptOverride === "number" && Number.isFinite(promptOverride) && promptOverride > 0;
+
   const usage = params.usage;
   if (!usage && !hasPromptOverride) {
     return undefined;
   }
+
   const input = usage?.input ?? 0;
+  const output = usage?.output ?? 0;
+
+  // Prefer a prompt token override if the caller provides one.
+  // Otherwise, derive prompt tokens from input + cache read/write.
   const promptTokens = hasPromptOverride
     ? promptOverride
     : derivePromptTokens({
@@ -129,7 +136,16 @@ export function deriveSessionTotalTokens(params: {
         cacheRead: usage?.cacheRead,
         cacheWrite: usage?.cacheWrite,
       });
-  let total = promptTokens ?? usage?.total ?? input;
+
+  const derivedTotal = promptTokens !== undefined ? promptTokens + output : input + output;
+  const usageTotal =
+    typeof usage?.total === "number" && Number.isFinite(usage.total) && usage.total > 0
+      ? usage.total
+      : undefined;
+
+  // Pick whichever estimate is larger to avoid undercounting.
+  const total = usageTotal !== undefined ? Math.max(usageTotal, derivedTotal) : derivedTotal;
+
   if (!(total > 0)) {
     return undefined;
   }
