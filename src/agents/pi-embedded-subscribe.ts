@@ -581,6 +581,11 @@ export function subscribeEmbeddedPiSession(params: SubscribeEmbeddedPiSessionPar
     messagingToolSentTargets.length = 0;
     pendingMessagingTexts.clear();
     pendingMessagingTargets.clear();
+    // Reset tool execution tracking state to prevent stale data across compaction retries
+    state.toolExecutionInFlight = false;
+    state.activeToolName = undefined;
+    state.activeToolCallId = undefined;
+    state.activeToolStartTime = undefined;
     resetAssistantMessageState(0);
   };
 
@@ -639,16 +644,19 @@ export function subscribeEmbeddedPiSession(params: SubscribeEmbeddedPiSessionPar
       log.debug(
         `unsubscribe: cleaning up in-flight tool execution runId=${params.runId} tool=${state.activeToolName ?? "unknown"}`,
       );
-      state.toolExecutionInFlight = false;
-      state.activeToolName = undefined;
-      state.activeToolCallId = undefined;
-      state.activeToolStartTime = undefined;
     }
-    // Clear pending tool tracking state to prevent memory leaks
+    state.toolExecutionInFlight = false;
+    state.activeToolName = undefined;
+    state.activeToolCallId = undefined;
+    state.activeToolStartTime = undefined;
+    // Clear all tool tracking state to prevent memory leaks
     state.toolMetaById.clear();
     state.toolSummaryById.clear();
     state.pendingMessagingTexts.clear();
     state.pendingMessagingTargets.clear();
+    state.messagingToolSentTexts.length = 0;
+    state.messagingToolSentTextsNormalized.length = 0;
+    state.messagingToolSentTargets.length = 0;
     // Mark as unsubscribed to prevent waitForCompactionRetry from creating new un-resolvable promises
     state.unsubscribed = true;
     // Cancel any in-flight compaction to prevent resource leaks when unsubscribing.

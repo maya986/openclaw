@@ -4,7 +4,11 @@ import { streamSimple } from "@mariozechner/pi-ai";
 import { createAgentSession, SessionManager, SettingsManager } from "@mariozechner/pi-coding-agent";
 import fs from "node:fs/promises";
 import os from "node:os";
-import type { EmbeddedRunAttemptParams, EmbeddedRunAttemptResult } from "./types.js";
+import type {
+  EmbeddedRunAttemptParams,
+  EmbeddedRunAttemptResult,
+  ToolExecutionSnapshot,
+} from "./types.js";
 import { resolveHeartbeatPrompt } from "../../../auto-reply/heartbeat.js";
 import { resolveChannelCapabilities } from "../../../config/channel-capabilities.js";
 import { getMachineDisplayName } from "../../../infra/machine-name.js";
@@ -688,14 +692,26 @@ export async function runEmbeddedAttempt(
               `embedded run timeout: runId=${params.runId} sessionId=${params.sessionId} timeoutMs=${params.timeoutMs}`,
             );
           }
-          // Only classify as compaction timeout if actual compaction is in-flight (not retry prompts).
+          // Classify timeout based on what was executing when it occurred.
+          // Multiple classifications can be true if, for example, tool execution completes
+          // and immediately triggers compaction, then timeout fires during compaction.
           // Using isCompactionInFlight() instead of awaitingCompaction/isCompacting() avoids
           // suppressing profile rotation for genuine provider timeouts during compaction retries.
           if (subscription.isCompactionInFlight() || activeSession.isCompacting) {
             timedOutDuringCompaction = true;
-          } else if (subscription.isToolExecutionInFlight()) {
-            // Classify as tool execution timeout to avoid penalizing auth profiles for slow tools
+          }
+          // Classify as tool execution timeout if a tool was actively running.
+          // Note: If tool execution completes and compaction starts before timeout,
+          // both flags may be true. Profile rotation logic should check both to avoid
+          // penalizing auth profiles for infrastructure issues (slow tools/compaction)
+          // rather than provider issues.
+          if (subscription.isToolExecutionInFlight()) {
             timedOutDuringToolExecution = true;
+            if (!isProbeSession) {
+              log.debug(
+                `timeout during tool execution: runId=${params.runId} tool=${state.activeToolName ?? "unknown"}`,
+              );
+            }
           }
           abortRun(true);
           if (!abortWarnTimer) {
@@ -979,21 +995,29 @@ export async function runEmbeddedAttempt(
         )
         .map((entry) => ({ toolName: entry.toolName, meta: entry.meta }));
 
-      // Capture tool execution snapshot if timeout occurred during tool execution
-      let toolExecutionSnapshot:
-        | { toolName: string; toolCallId: string; startTime: number }
-        | undefined;
+      // Capture tool execution snapshot if timeout occurred during tool execution.
+      // This provides debugging context about which tool was running when timeout fired.
+      let toolExecutionSnapshot: ToolExecutionSnapshot | undefined;
       if (
         timedOutDuringToolExecution &&
         state.activeToolName &&
         state.activeToolCallId &&
-        state.activeToolStartTime
+        typeof state.activeToolStartTime === "number" &&
+        state.activeToolStartTime > 0
       ) {
+        const toolDuration = Date.now() - state.activeToolStartTime;
         toolExecutionSnapshot = {
           toolName: state.activeToolName,
           toolCallId: state.activeToolCallId,
           startTime: state.activeToolStartTime,
         };
+        if (!isProbeSession) {
+          log.warn(
+            `timeout during tool execution: tool=${state.activeToolName} ` +
+              `callId=${state.activeToolCallId} durationMs=${toolDuration} ` +
+              `runId=${params.runId} sessionId=${params.sessionId}`,
+          );
+        }
       }
 
       return {

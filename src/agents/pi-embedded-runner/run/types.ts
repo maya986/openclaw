@@ -94,6 +94,12 @@ export type EmbeddedRunAttemptParams = {
   enforceFinalTag?: boolean;
 };
 
+export type ToolExecutionSnapshot = {
+  toolName: string;
+  toolCallId: string;
+  startTime: number;
+};
+
 export type EmbeddedRunAttemptResult = {
   aborted: boolean;
   timedOut: boolean;
@@ -102,11 +108,7 @@ export type EmbeddedRunAttemptResult = {
   /** True if the timeout occurred while tool execution was in progress. */
   timedOutDuringToolExecution: boolean;
   /** Snapshot of active tool when timeout occurred during tool execution. */
-  toolExecutionSnapshot?: {
-    toolName: string;
-    toolCallId: string;
-    startTime: number;
-  };
+  toolExecutionSnapshot?: ToolExecutionSnapshot;
   promptError: unknown;
   sessionIdUsed: string;
   systemPromptReport?: SessionSystemPromptReport;
