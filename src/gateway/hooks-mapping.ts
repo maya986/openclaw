@@ -80,6 +80,11 @@ const hookPresetMappings: Record<string, HookMappingConfig[]> = {
 
 const transformCache = new Map<string, HookTransformFn>();
 
+/** Clear the transform function cache so hot-reloaded modules are picked up. */
+export function clearTransformCache(): void {
+  transformCache.clear();
+}
+
 type HookTransformResult = Partial<{
   kind: HookAction["kind"];
   text: string;
@@ -103,6 +108,7 @@ type HookTransformFn = (
 ) => HookTransformResult | Promise<HookTransformResult>;
 
 export function resolveHookMappings(hooks?: HooksConfig): HookMappingResolved[] {
+  transformCache.clear();
   const presets = hooks?.presets ?? [];
   const gmailAllowUnsafe = hooks?.gmail?.allowUnsafeExternalContent;
   const mappings: HookMappingConfig[] = [];
@@ -323,7 +329,7 @@ async function loadTransform(transform: HookMappingTransformResolved): Promise<H
   if (cached) {
     return cached;
   }
-  const url = pathToFileURL(transform.modulePath).href;
+  const url = pathToFileURL(transform.modulePath).href + `?t=${Date.now()}`;
   const mod = (await import(url)) as Record<string, unknown>;
   const fn = resolveTransformFn(mod, transform.exportName);
   transformCache.set(transform.modulePath, fn);
