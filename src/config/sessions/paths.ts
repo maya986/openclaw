@@ -80,6 +80,19 @@ function resolvePathWithinSessionsDir(sessionsDir: string, candidate: string): s
   const resolvedCandidate = path.resolve(resolvedBase, trimmed);
   const relative = path.relative(resolvedBase, resolvedCandidate);
   if (relative.startsWith("..") || path.isAbsolute(relative)) {
+    // If the candidate is an absolute path pointing to a valid agent sessions
+    // directory, allow it. This supports multi-agent setups where session file
+    // paths reference a different agent's sessions directory.
+    if (path.isAbsolute(trimmed)) {
+      const candidateDir = path.dirname(path.resolve(trimmed));
+      const stateDir = resolveStateDir(process.env);
+      const agentsDir = path.join(stateDir, "agents");
+      const relToAgents = path.relative(agentsDir, candidateDir);
+      // Allow paths like <stateDir>/agents/<id>/sessions[/...]
+      if (!relToAgents.startsWith("..") && !path.isAbsolute(relToAgents)) {
+        return path.resolve(trimmed);
+      }
+    }
     throw new Error("Session file path must be within sessions directory");
   }
   return resolvedCandidate;
